@@ -39,6 +39,11 @@ def main() -> int:
     lan_ip = detect_lan_ip()
     scheme = "https" if settings.ssl_certfile and settings.ssl_keyfile else "http"
 
+    cloud_port = os.environ.get("PORT")
+    ui_host = "0.0.0.0" if cloud_port else settings.ui_host
+    ui_port = int(cloud_port) if cloud_port else settings.ui_port
+    api_host = "127.0.0.1" if cloud_port else settings.api_host
+
     env = os.environ.copy()
     env["INTRASOCIAL_API_URL"] = f"{scheme}://127.0.0.1:{settings.api_port}"
 
@@ -48,7 +53,7 @@ def main() -> int:
         "uvicorn",
         "app.api.main:app",
         "--host",
-        settings.api_host,
+        api_host,
         "--port",
         str(settings.api_port),
     ]
@@ -59,14 +64,17 @@ def main() -> int:
         "run",
         "app/ui/streamlit_app.py",
         "--server.address",
-        settings.ui_host,
+        ui_host,
         "--server.port",
-        str(settings.ui_port),
+        str(ui_port),
         "--server.headless",
         "true",
         "--browser.gatherUsageStats",
         "false",
     ]
+
+    if cloud_port:
+        ui_cmd.extend(["--server.enableCORS", "false", "--server.enableXsrfProtection", "false"])
 
     if settings.ssl_certfile and settings.ssl_keyfile:
         api_cmd.extend(
@@ -82,17 +90,16 @@ def main() -> int:
         )
 
     print("=" * 64)
-    print("IntraSocial - LAN Internal Social Media Platform")
+    print("IntraSocial - Internal Social Media Platform")
     print("=" * 64)
-    print(f"Web UI (Local) : {scheme}://127.0.0.1:{settings.ui_port}")
-    print(f"Web UI (LAN)   : {scheme}://{lan_ip}:{settings.ui_port}")
-    print(f"REST API (LAN) : {scheme}://{lan_ip}:{settings.api_port}")
-    print(f"OpenAPI Docs   : {scheme}://{lan_ip}:{settings.api_port}/docs")
+    print(f"Web UI (Local) : {scheme}://127.0.0.1:{ui_port}")
+    print(f"Web UI (LAN)   : {scheme}://{lan_ip}:{ui_port}")
+    print(f"REST API       : {scheme}://{api_host}:{settings.api_port}")
     print("Press Ctrl+C to stop both services.")
     print("=" * 64)
 
     api_proc = subprocess.Popen(api_cmd, env=env)
-    time.sleep(1.0)
+    time.sleep(1.5)
     ui_proc = subprocess.Popen(ui_cmd, env=env)
 
     def _shutdown(*_args: object) -> None:
