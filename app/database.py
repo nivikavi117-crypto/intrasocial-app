@@ -14,7 +14,7 @@ import psycopg2.extras
 # Line 16: UNGA_PASSWORD eduthuttu unga Supabase password podunga
 SUPABASE_DB_URL = os.getenv(
     "DATABASE_URL",
-   "postgresql://postgres.mxgoikpehwyazukblftk:Nivi%402125@aws-0-ap-northeast-1.pooler.supabase.com:5432/postgres"
+   "postgresql://postgres.mxgoikpehwyazukblftk:Niviintrasocial2125@aws-0-ap-northeast-1.pooler.supabase.com:5432/postgres"
 )
 
 SCHEMA_SQL = """
