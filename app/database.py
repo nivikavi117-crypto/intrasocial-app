@@ -1,12 +1,21 @@
-"""SQLite database initialization and connection management."""
+"""PostgreSQL (Supabase) database initialization and connection management."""
 
+from __future__ import annotations
+
+import os
+import re
 from contextlib import contextmanager
 from pathlib import Path
-import sqlite3
-from typing import Iterator
+from typing import Any, Iterator
 
-from app.config import get_settings
+import psycopg2
+import psycopg2.extras
 
+# Line 16: UNGA_PASSWORD eduthuttu unga Supabase password podunga
+SUPABASE_DB_URL = os.getenv(
+    "DATABASE_URL",
+    "postgresql://postgres.mxgoikpehwyazukbbftk:UNGA_PASSWORD@https://supabase.com"
+)
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS users (
@@ -27,10 +36,10 @@ CREATE TABLE IF NOT EXISTS users (
 );
 
 CREATE TABLE IF NOT EXISTS posts (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    id SERIAL PRIMARY KEY,
     author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    category TEXT NOT NULL DEFAULT 'General',
     content TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'General',
     source TEXT NOT NULL DEFAULT 'web',
     created_at TEXT NOT NULL
 );
@@ -43,7 +52,7 @@ CREATE TABLE IF NOT EXISTS post_likes (
 );
 
 CREATE TABLE IF NOT EXISTS comments (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    id SERIAL PRIMARY KEY,
     post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
     author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     content TEXT NOT NULL,
@@ -51,13 +60,12 @@ CREATE TABLE IF NOT EXISTS comments (
 );
 
 CREATE TABLE IF NOT EXISTS messages (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    id SERIAL PRIMARY KEY,
     sender_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     recipient_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     ciphertext_b64 TEXT NOT NULL,
     nonce_b64 TEXT NOT NULL,
     sender_pub_key_b64 TEXT NOT NULL,
-    recipient_pub_key_b64 TEXT NOT NULL,
     aad TEXT NOT NULL,
     is_read INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
@@ -78,7 +86,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
 );
 
 CREATE TABLE IF NOT EXISTS audit_logs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    id SERIAL PRIMARY KEY,
     actor TEXT NOT NULL,
     action TEXT NOT NULL,
     target TEXT NOT NULL DEFAULT '',
@@ -92,24 +100,71 @@ CREATE INDEX IF NOT EXISTS idx_posts_category ON posts(category, id DESC);
 CREATE INDEX IF NOT EXISTS idx_comments_post ON comments(post_id, id ASC);
 CREATE INDEX IF NOT EXISTS idx_messages_pair ON messages(sender_id, recipient_id, id ASC);
 CREATE INDEX IF NOT EXISTS idx_messages_unread ON messages(recipient_id, is_read);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email) WHERE email != '';
 """
 
+def _convert_sql(sql: str) -> str:
+    """Convert SQLite '?' placeholders to PostgreSQL '%s'."""
+    sql = re.sub(r"INSERT\s+OR\s+IGNORE\s+INTO", "INSERT INTO", sql, flags=re.IGNORECASE)
+    return sql.replace("?", "%s")
 
-def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
-    """Open a configured SQLite connection with WAL mode and foreign keys enabled."""
-    target_path = db_path or get_settings().db_path
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(target_path), timeout=15.0, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA foreign_keys=ON;")
-    conn.execute("PRAGMA busy_timeout=15000;")
-    return conn
+class PgCursorWrapper:
+    def __init__(self, cursor: Any) -> None:
+        self._cur = cursor
+        self.lastrowid = None
 
+    def execute(self, sql: str, params: Any = ()) -> "PgCursorWrapper":
+        pg_sql = _convert_sql(sql)
+        is_insert = pg_sql.strip().upper().startswith("INSERT")
+        if is_insert and "RETURNING" not in pg_sql.upper():
+            try:
+                self._cur.execute(pg_sql.rstrip(";") + " RETURNING id", params)
+                row = self._cur.fetchone()
+                if row and "id" in row:
+                    self.lastrowid = row["id"]
+                return self
+            except Exception:
+                self._cur.connection.rollback()
+        if "INSERT" in sql.upper() and "OR IGNORE" in sql.upper() and "ON CONFLICT" not in pg_sql.upper():
+            pg_sql = pg_sql.rstrip(";") + " ON CONFLICT DO NOTHING"
+        self._cur.execute(pg_sql, params)
+        return self
+
+    def fetchone(self) -> Any:
+        return self._cur.fetchone()
+
+    def fetchall(self) -> list[Any]:
+        return self._cur.fetchall()
+
+class PgConnWrapper:
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    def execute(self, sql: str, params: Any = ()) -> PgCursorWrapper:
+        cur = PgCursorWrapper(self._conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor))
+        return cur.execute(sql, params)
+
+    def executescript(self, script: str) -> None:
+        cur = self._conn.cursor()
+        cur.execute(script)
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def rollback(self) -> None:
+        self._conn.rollback()
+
+    def close(self) -> None:
+        self._conn.close()
+
+def get_connection(db_path: Path | None = None) -> PgConnWrapper:
+    """Open a configured PostgreSQL connection."""
+    conn = psycopg2.connect(SUPABASE_DB_URL)
+    return PgConnWrapper(conn)
 
 @contextmanager
-def db_session(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
-    """Context manager yielding a transactional SQLite connection."""
+def db_session(db_path: Path | None = None) -> Iterator[PgConnWrapper]:
+    """Context manager yielding a transactional PostgreSQL connection."""
     conn = get_connection(db_path)
     try:
         yield conn
@@ -120,19 +175,7 @@ def db_session(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
     finally:
         conn.close()
 
-
 def init_db(db_path: Path | None = None) -> None:
-    """Create database tables and indexes if they do not exist, migrating legacy schemas."""
+    """Create database tables and indexes if they do not exist."""
     with db_session(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
-        cols = {
-            row["name"]
-            for row in conn.execute("PRAGMA table_info(users)").fetchall()
-        }
-        if "email" not in cols:
-            conn.execute(
-                "ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''"
-            )
-        conn.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email) WHERE email != ''"
-        )
