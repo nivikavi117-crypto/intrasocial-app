@@ -13,7 +13,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 import streamlit as st
-
+from streamlit_autorefresh import st_autorefresh
 from app.config import get_settings
 from app.models.domain import Post
 from app.security.crypto import (
@@ -30,7 +30,7 @@ st.set_page_config(
     layout="centered",
     initial_sidebar_state="collapsed",
 )
-st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
+st_autorefresh interval=4000, key="live_sync")
 
 
 def _client() -> IntraSocialAsyncClient:
