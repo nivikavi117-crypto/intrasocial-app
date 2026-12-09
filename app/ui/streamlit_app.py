@@ -30,7 +30,7 @@ st.set_page_config(
     layout="centered",
     initial_sidebar_state="collapsed",
 )
-st_autorefresh interval=4000, key="live_sync")
+st_autorefresh (interval=4000, key="live_sync")
 
 
 def _client() -> IntraSocialAsyncClient:
